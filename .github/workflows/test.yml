@@ -18,10 +18,8 @@ jobs:
       fail-fast: false
       matrix:
         toolchain:
-          - nightly
-          - beta
           - stable
-          - 1.56.0
+          - 1.88.0
         profile:
           - name: debug
           - name: release
