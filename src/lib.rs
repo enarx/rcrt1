@@ -5,7 +5,7 @@
 #![deny(clippy::all)]
 #![deny(missing_docs)]
 
-// ELF64 packed relative relocation tags, absent from goblin 0.6.
+// ELF64 packed relative relocation tags, absent from goblin 0.10.7.
 const DT_RELRSZ: u64 = 35;
 const DT_RELR: u64 = 36;
 
