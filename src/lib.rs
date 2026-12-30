@@ -163,7 +163,6 @@ pub unsafe extern "C" fn rcrt(
 /// ```rust,ignore
 /// #![no_std]
 /// #![no_main]
-/// #![feature(naked_functions, asm_sym)]
 ///
 /// use x86_64_linux_nolibc as std;
 ///
@@ -189,18 +188,16 @@ pub unsafe extern "C" fn rcrt(
 #[macro_export]
 macro_rules! x86_64_linux_startup {
     (fn $name:ident() -> ! $code:block ) => {
-        #[no_mangle]
-        #[naked]
+        #[unsafe(no_mangle)]
+        #[unsafe(naked)]
         pub unsafe extern "sysv64" fn $name() -> ! {
-            use core::arch::asm;
-
-            fn inner() -> ! {
+            extern "C" fn inner() -> ! {
                 $code
             }
 
             // Call `rcrt1::rcrt` with the absolute address of the `_DYNAMIC` section
             // and the stack pointer and our `pre_main` function
-            asm!(
+            ::core::arch::naked_asm!(
                 "lea    rdi, [rip + _DYNAMIC]",
                 "mov    rsi, rsp",
                 "lea    rdx, [rip + {INNER}]",
@@ -208,7 +205,6 @@ macro_rules! x86_64_linux_startup {
 
                 RCRT = sym $crate::rcrt,
                 INNER = sym inner,
-                options(noreturn)
             )
         }
     };
