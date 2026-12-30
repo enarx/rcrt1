@@ -1,6 +1,6 @@
 [package]
 name = "rcrt1"
-version = "2.7.1"
+version = "2.7.2"
 authors = ["Harald Hoyer <harald@profian.com>"]
 edition = "2021"
 rust-version = "1.88"
@@ -20,6 +20,3 @@ github = { repository = "enarx/rcrt1", workflow = "test" }
 maintenance = { status = "actively-developed" }
 is-it-maintained-issue-resolution = { repository = "enarx/rcrt1" }
 is-it-maintained-open-issues = { repository = "enarx/rcrt1" }
-
-[dependencies]
-goblin = { version = "0.10.7", default-features = false, features = [ "elf64" ] }

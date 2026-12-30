@@ -5,15 +5,8 @@
 #![deny(clippy::all)]
 #![deny(missing_docs)]
 
-// ELF64 packed relative relocation tags, absent from goblin 0.10.7.
-const DT_RELRSZ: u64 = 35;
-const DT_RELR: u64 = 36;
-
-use goblin::elf::dynamic::dyn64::Dyn;
-use goblin::elf::dynamic::{DT_PLTRELSZ, DT_REL, DT_RELA, DT_RELASZ, DT_RELSZ};
-use goblin::elf::reloc::reloc64::Rel;
-use goblin::elf::reloc::reloc64::Rela;
-use goblin::elf::reloc::{R_X86_64_NONE, R_X86_64_RELATIVE};
+mod elf;
+use elf::*;
 
 /// Dynamic relocation for a static PIE
 ///
@@ -59,23 +52,25 @@ fn startup_failed() -> ! {
 
 #[inline(always)]
 unsafe fn inner_dyn_reloc<const STARTUP: bool>(dynamic_section: *const u64, base: u64) {
-    let mut dt_rel: Option<u64> = None;
+    // A null runtime address denotes an absent table. A zero ELF offset
+    // is valid, and a size tag alone must never select the image base.
+    let mut dt_rel = core::ptr::null::<Rel>();
     let mut dt_relsz: usize = 0;
-    let mut dt_rela: Option<u64> = None;
+    let mut dt_rela = core::ptr::null::<Rela>();
     let mut dt_relasz: usize = 0;
 
-    let mut dt_relr = None;
+    let mut dt_relr = core::ptr::null::<u64>();
     let mut dt_relrsz = 0;
     let mut dynv = dynamic_section as *const Dyn;
 
     loop {
         match (*dynv).d_tag {
             0 => break,
-            DT_REL => dt_rel = Some((*dynv).d_val),
+            DT_REL => dt_rel = base.wrapping_add((*dynv).d_val) as *const Rel,
             DT_RELSZ => dt_relsz = (*dynv).d_val as usize / core::mem::size_of::<Rel>(),
-            DT_RELA => dt_rela = Some((*dynv).d_val),
+            DT_RELA => dt_rela = base.wrapping_add((*dynv).d_val) as *const Rela,
             DT_RELASZ => dt_relasz = (*dynv).d_val as usize / core::mem::size_of::<Rela>(),
-            DT_RELR => dt_relr = Some((*dynv).d_val),
+            DT_RELR => dt_relr = base.wrapping_add((*dynv).d_val) as *const u64,
             DT_RELRSZ => dt_relrsz = (*dynv).d_val as usize / 8,
             DT_PLTRELSZ if STARTUP && (*dynv).d_val != 0 => startup_failed(),
             _ => {}
@@ -83,9 +78,8 @@ unsafe fn inner_dyn_reloc<const STARTUP: bool>(dynamic_section: *const u64, base
         dynv = dynv.add(1);
     }
 
-    if let Some(offset) = dt_rel {
-        let table = base.wrapping_add(offset) as *const Rel;
-        for rel in core::slice::from_raw_parts(table, dt_relsz) {
+    if !dt_rel.is_null() {
+        for rel in core::slice::from_raw_parts(dt_rel, dt_relsz) {
             // ELF64_R_TYPE occupies all 32 low bits of r_info.
             match rel.r_info as u32 {
                 R_X86_64_RELATIVE => relocate_implicit(base, rel.r_offset),
@@ -96,9 +90,8 @@ unsafe fn inner_dyn_reloc<const STARTUP: bool>(dynamic_section: *const u64, base
         }
     }
 
-    if let Some(offset) = dt_rela {
-        let table = base.wrapping_add(offset) as *const Rela;
-        for rela in core::slice::from_raw_parts(table, dt_relasz) {
+    if !dt_rela.is_null() {
+        for rela in core::slice::from_raw_parts(dt_rela, dt_relasz) {
             match rela.r_info as u32 {
                 R_X86_64_RELATIVE => {
                     let target = base.wrapping_add(rela.r_offset) as *mut u64;
@@ -111,10 +104,9 @@ unsafe fn inner_dyn_reloc<const STARTUP: bool>(dynamic_section: *const u64, base
         }
     }
 
-    if let Some(offset) = dt_relr {
-        let table = base.wrapping_add(offset) as *const u64;
+    if !dt_relr.is_null() {
         let mut next = 0;
-        for &entry in core::slice::from_raw_parts(table, dt_relrsz) {
+        for &entry in core::slice::from_raw_parts(dt_relr, dt_relrsz) {
             if entry & 1 == 0 {
                 relocate_implicit(base, entry);
                 next = entry.wrapping_add(8);
@@ -160,7 +152,6 @@ pub unsafe extern "C" fn rcrt(
     sp: *const usize,
     pre_main: extern "C" fn() -> !,
 ) -> ! {
-    use goblin::elf64::program_header::{ProgramHeader, PT_DYNAMIC};
     const AT_PHDR: usize = 3;
     const AT_PHENT: usize = 4;
     const AT_PHNUM: usize = 5;
@@ -194,7 +185,7 @@ pub unsafe extern "C" fn rcrt(
         i += 2;
     }
 
-    let mut ph = ph as *const ProgramHeader;
+    let mut ph = ph as *const ProgramHeaderPrefix;
     let mut i = phnum;
 
     while i != 0 {
@@ -208,7 +199,7 @@ pub unsafe extern "C" fn rcrt(
             // Now call the `pre_main()` function and never return
             pre_main()
         }
-        ph = (ph as usize + phentsize) as *const ProgramHeader;
+        ph = (ph as usize + phentsize) as *const ProgramHeaderPrefix;
         i -= 1;
     }
 

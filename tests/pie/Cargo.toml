@@ -17,3 +17,9 @@ overflow-checks = false
 
 [profile.release]
 panic = "abort"
+
+[profile.release.package.rcrt1]
+opt-level = "z"
+
+[features]
+relr = []

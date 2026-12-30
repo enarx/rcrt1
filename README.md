@@ -11,7 +11,7 @@ rcrt1 is a Rust library developed by the Enarx project for relocating ELF dynami
 ## Core Functionality
 - **Dynamic Relocation**: Provides functionality to relocate ELF dynamic symbols in a static Position Independent Executable (PIE)
 - **No Standard Library**: Operates as a `no_std` crate, making it suitable for system-level programming without relying on the Rust standard library
-- **ELF Support**: Specifically handles ELF64 binaries using the Goblin library for parsing ELF structures
+- **ELF Support**: Reads ELF64 headers and relocation records without external dependencies
 - **x86_64 Focus**: Primarily targets x86_64 architecture, with specific handling for x86_64 relative relocations
 
 ## Key Components
@@ -52,3 +52,31 @@ pointer through the actual process entry point.
 cargo run --manifest-path tests/pie/Cargo.toml --target-dir target/pie
 cargo run --manifest-path tests/pie/Cargo.toml --target-dir target/pie --release
 ```
+
+## Size and startup measurements
+
+To optimize startup code for size, add this override to the consuming
+workspace's root Cargo.toml. Cargo ignores profiles defined in dependencies.
+
+```toml
+[profile.release.package.rcrt1]
+opt-level = "z"
+```
+
+With a compatible linker and a GCC-style driver, pass
+`-C link-arg=-Wl,-z,pack-relative-relocs` when linking the static PIE
+to pack relative relocations. Smaller relocation tables may leave the
+file size unchanged or increase it due to section alignment and metadata.
+
+The test binary uses the size override in release builds. Compare ordinary
+and packed relocations with Python 3.8 or newer on x86-64 Linux.
+
+```sh
+cargo build --manifest-path tests/pie/Cargo.toml --release --target-dir target/pie
+cargo build --manifest-path tests/pie/Cargo.toml --release --target-dir target/packed --features relr
+python3 scripts/startup.py target/pie/release/startup-test target/packed/release/startup-test
+```
+
+The benchmark alternates binaries for 1,000 warm launches each. Times
+include process creation, startup, the test body, exit and parent overhead.
+Use the results for end-to-end comparisons only.

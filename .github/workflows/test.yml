@@ -18,7 +18,7 @@ jobs:
         run: cargo run --manifest-path tests/pie/Cargo.toml --target-dir target/pie ${{ matrix.profile.flag }}
       - name: Run static PIE with packed relative relocations
         run: |
-          cargo rustc --manifest-path tests/pie/Cargo.toml --target-dir target/packed ${{ matrix.profile.flag }} -- -C link-arg=-Wl,-z,pack-relative-relocs
+          cargo build --manifest-path tests/pie/Cargo.toml --target-dir target/packed ${{ matrix.profile.flag }} --features relr
           binary=target/packed/${{ matrix.profile.name }}/startup-test
           readelf -d "$binary" | grep '(RELR)'
           "$binary"

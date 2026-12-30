@@ -2,8 +2,12 @@
 
 #![cfg(target_arch = "x86_64")]
 
-use goblin::elf::dynamic::{DT_REL, DT_RELA, DT_RELASZ, DT_RELSZ};
-use goblin::elf::reloc::R_X86_64_RELATIVE;
+// Independent ELF64 values for the test images.
+const DT_RELA: u64 = 7;
+const DT_RELASZ: u64 = 8;
+const DT_REL: u64 = 17;
+const DT_RELSZ: u64 = 18;
+const R_X86_64_RELATIVE: u32 = 8;
 
 #[test]
 fn packed_targets_and_full_width_types() {
@@ -55,4 +59,13 @@ fn relr_bitmaps_advance_over_gaps_and_reset() {
         let relocated = matches!(i, 5 | 6 | 68 | 132 | 139);
         assert_eq!(word, if relocated { base + 1 } else { 1 }, "word {i}");
     }
+}
+
+#[test]
+fn size_without_table_does_not_select_image_base() {
+    // A plausible REL entry at offset zero would modify the last word.
+    let mut image = [16u64, 8, 42];
+    let dynamic = [DT_RELSZ, 16, 0, 0];
+    unsafe { rcrt1::dyn_reloc(dynamic.as_ptr(), image.as_mut_ptr() as u64) };
+    assert_eq!(image[2], 42);
 }
