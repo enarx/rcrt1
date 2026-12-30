@@ -1,0 +1,19 @@
+[package]
+name = "startup-test"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+rcrt1 = { path = "../.." }
+
+[profile.dev]
+panic = "abort"
+
+[profile.dev.package.rcrt1]
+opt-level = 3
+debug-assertions = false
+overflow-checks = false
+
+[profile.release]
+panic = "abort"

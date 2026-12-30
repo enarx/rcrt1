@@ -5,41 +5,67 @@
 #![deny(clippy::all)]
 #![deny(missing_docs)]
 
-const R_TYPE_MASK: u64 = 0x7fffffff;
+// ELF64 packed relative relocation tags, absent from goblin 0.6.
+const DT_RELRSZ: u64 = 35;
+const DT_RELR: u64 = 36;
 
 use goblin::elf::dynamic::dyn64::Dyn;
-use goblin::elf::dynamic::{DT_REL, DT_RELA, DT_RELASZ, DT_RELSZ};
+use goblin::elf::dynamic::{DT_PLTRELSZ, DT_REL, DT_RELA, DT_RELASZ, DT_RELSZ};
 use goblin::elf::reloc::reloc64::Rel;
 use goblin::elf::reloc::reloc64::Rela;
-use goblin::elf::reloc::R_X86_64_RELATIVE;
+use goblin::elf::reloc::{R_X86_64_NONE, R_X86_64_RELATIVE};
 
 /// Dynamic relocation for a static PIE
 ///
-/// This is normally called early in the _start function:
-///     # %rdi - address of _DYNAMIC section
-///     # %rsi - base load offset
-///     mov    BASE,                    %rsi
-///     lea    _DYNAMIC(%rip),          %rdi
-///     call   _dyn_reloc
-///
-/// C version: https://git.musl-libc.org/cgit/musl/tree/ldso/dlstart.c
+/// Applies x86-64 relative relocations in REL, RELA and RELR tables.
+/// The caller handles any other relocation types before using the image.
 ///
 /// # Safety
 ///
-/// This function is unsafe, because the caller has to ensure the dynamic section
-/// points to the correct memory.
+/// `base` must be the load bias of the mapped ELF64 image. `dynamic_section`
+/// must point to a readable, aligned array of initialized dynamic entries
+/// ending in DT_NULL. Each indicated relocation table must be well-formed,
+/// aligned, initialized and readable within one allocation of at most
+/// `isize::MAX` bytes. Its size must match its entries.
+///
+/// Each relative relocation must target eight writable bytes in the image.
+/// REL and RELR targets must also be initialized and readable. Targets may
+/// be unaligned, but must be exclusively accessible and disjoint from the
+/// dynamic and relocation tables. Keep the mappings valid throughout the
+/// call and apply the relocations only once.
 #[inline(never)]
 pub unsafe extern "C" fn dyn_reloc(dynamic_section: *const u64, base: u64) {
-    inner_dyn_reloc(dynamic_section, base)
+    inner_dyn_reloc::<false>(dynamic_section, base)
 }
 
 #[inline(always)]
-unsafe fn inner_dyn_reloc(dynamic_section: *const u64, base: u64) {
+unsafe fn relocate_implicit(base: u64, offset: u64) {
+    let target = base.wrapping_add(offset) as *mut u64;
+    target.write_unaligned(target.read_unaligned().wrapping_add(base));
+}
+
+// Avoid calling panic machinery through the unrelocated GOT.
+#[inline(always)]
+fn startup_failed() -> ! {
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        core::arch::asm!("ud2", options(noreturn, nostack));
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    loop {
+        core::hint::spin_loop();
+    }
+}
+
+#[inline(always)]
+unsafe fn inner_dyn_reloc<const STARTUP: bool>(dynamic_section: *const u64, base: u64) {
     let mut dt_rel: Option<u64> = None;
     let mut dt_relsz: usize = 0;
     let mut dt_rela: Option<u64> = None;
     let mut dt_relasz: usize = 0;
 
+    let mut dt_relr = None;
+    let mut dt_relrsz = 0;
     let mut dynv = dynamic_section as *const Dyn;
 
     loop {
@@ -49,32 +75,60 @@ unsafe fn inner_dyn_reloc(dynamic_section: *const u64, base: u64) {
             DT_RELSZ => dt_relsz = (*dynv).d_val as usize / core::mem::size_of::<Rel>(),
             DT_RELA => dt_rela = Some((*dynv).d_val),
             DT_RELASZ => dt_relasz = (*dynv).d_val as usize / core::mem::size_of::<Rela>(),
+            DT_RELR => dt_relr = Some((*dynv).d_val),
+            DT_RELRSZ => dt_relrsz = (*dynv).d_val as usize / 8,
+            DT_PLTRELSZ if STARTUP && (*dynv).d_val != 0 => startup_failed(),
             _ => {}
         }
         dynv = dynv.add(1);
     }
 
-    if let Some(dt_rel) = dt_rel {
-        let rels = core::slice::from_raw_parts((base + dt_rel) as *const Rel, dt_relsz);
-
-        rels.iter()
-            .filter(|rel| rel.r_info & R_TYPE_MASK == R_X86_64_RELATIVE as u64)
-            .for_each(|rel| {
-                let rel_addr = (base + rel.r_offset) as *mut u64;
-                rel_addr.write(rel_addr.read() + base);
-            });
+    if let Some(offset) = dt_rel {
+        let table = base.wrapping_add(offset) as *const Rel;
+        for rel in core::slice::from_raw_parts(table, dt_relsz) {
+            // ELF64_R_TYPE occupies all 32 low bits of r_info.
+            match rel.r_info as u32 {
+                R_X86_64_RELATIVE => relocate_implicit(base, rel.r_offset),
+                R_X86_64_NONE => {}
+                _ if STARTUP => startup_failed(),
+                _ => {}
+            }
+        }
     }
 
-    if let Some(dt_rela) = dt_rela {
-        let relas = core::slice::from_raw_parts((base + dt_rela) as *const Rela, dt_relasz);
+    if let Some(offset) = dt_rela {
+        let table = base.wrapping_add(offset) as *const Rela;
+        for rela in core::slice::from_raw_parts(table, dt_relasz) {
+            match rela.r_info as u32 {
+                R_X86_64_RELATIVE => {
+                    let target = base.wrapping_add(rela.r_offset) as *mut u64;
+                    target.write_unaligned(base.wrapping_add_signed(rela.r_addend));
+                }
+                R_X86_64_NONE => {}
+                _ if STARTUP => startup_failed(),
+                _ => {}
+            }
+        }
+    }
 
-        relas
-            .iter()
-            .filter(|rela| rela.r_info & R_TYPE_MASK == R_X86_64_RELATIVE as u64)
-            .for_each(|rela| {
-                let rel_addr_0 = (base + rela.r_offset) as *mut u64;
-                rel_addr_0.write((base as i64 + rela.r_addend) as u64);
-            });
+    if let Some(offset) = dt_relr {
+        let table = base.wrapping_add(offset) as *const u64;
+        let mut next = 0;
+        for &entry in core::slice::from_raw_parts(table, dt_relrsz) {
+            if entry & 1 == 0 {
+                relocate_implicit(base, entry);
+                next = entry.wrapping_add(8);
+            } else {
+                // A bitmap describes the next 63 words, including gaps.
+                let mut bits = entry >> 1;
+                while bits != 0 {
+                    let delta = u64::from(bits.trailing_zeros()) * 8;
+                    relocate_implicit(base, next.wrapping_add(delta));
+                    bits &= bits - 1;
+                }
+                next = next.wrapping_add(63 * 8);
+            }
+        }
     }
 }
 
@@ -87,13 +141,19 @@ unsafe fn inner_dyn_reloc(dynamic_section: *const u64, base: u64) {
 /// calculated from the elf sections to the real address the elf binary was loaded to and
 /// `rcrt1::dyn_reloc()` can be called to correct the global offset tables.
 ///
-/// Because the global offset tables are not yet corrected, this function is very fragile.
-/// No function (even rust's internal `memset()` for variables initialization) which requires
-/// lookup in the global offset tables is allowed. Therefore `#![no_builtins]` is specified.
+/// Before relocation, generated code must avoid calls through the GOT.
+/// On x86-64, a missing dynamic header, unsupported REL/RELA type or
+/// nonempty PLT relocation table triggers an invalid-instruction trap.
 ///
 /// # Safety
 ///
-/// This function is unsafe, because the caller has to ensure the stack pointer passed is setup correctly.
+/// `sp` must point to the aligned, readable Linux initial stack, including
+/// argc, argv, terminated environment and terminated auxiliary vector in
+/// one allocation. AT_PHDR, AT_PHENT and AT_PHNUM must describe the mapped,
+/// readable, aligned ELF64 program header array. `dynv` must be the runtime
+/// address of its PT_DYNAMIC segment. The image must satisfy [`dyn_reloc`]'s
+/// requirements and need only relative relocations. `pre_main` must be a
+/// valid entry point once relocation completes.
 #[inline(never)]
 pub unsafe extern "C" fn rcrt(
     dynv: *const u64,
@@ -141,9 +201,9 @@ pub unsafe extern "C" fn rcrt(
         // Search all ELF program headers for the `_DYNAMIC` section
         if (*ph).p_type == PT_DYNAMIC {
             // calculate the offset, where the elf binary got loaded
-            let base = dynv as u64 - (*ph).p_vaddr;
+            let base = (dynv as u64).wrapping_sub((*ph).p_vaddr);
 
-            inner_dyn_reloc(dynv, base);
+            inner_dyn_reloc::<true>(dynv, base);
 
             // Now call the `pre_main()` function and never return
             pre_main()
@@ -152,8 +212,7 @@ pub unsafe extern "C" fn rcrt(
         i -= 1;
     }
 
-    // Fail horribly, if we ever reach this point
-    unreachable!();
+    startup_failed()
 }
 
 /// Macro for the _start entry point
@@ -201,7 +260,9 @@ macro_rules! x86_64_linux_startup {
                 "lea    rdi, [rip + _DYNAMIC]",
                 "mov    rsi, rsp",
                 "lea    rdx, [rip + {INNER}]",
-                "jmp   {RCRT}",
+                // Linux provides 16-byte alignment. Push the return address
+                // required by the SysV function ABI after saving the original rsp.
+                "call   {RCRT}",
 
                 RCRT = sym $crate::rcrt,
                 INNER = sym inner,

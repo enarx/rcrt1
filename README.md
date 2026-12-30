@@ -20,7 +20,7 @@ rcrt1 is a Rust library developed by the Enarx project for relocating ELF dynami
 3. **Startup Macro**: Provides a convenient `x86_64_linux_startup!` macro for defining the program entry point
 
 ## Technical Details
-- Handles both REL and RELA relocation types for ELF binaries
+- Handles REL, RELA and packed RELR relative relocations for ELF64 binaries
 - Works with Position Independent Executables (PIEs)
 - Requires specific compiler optimizations in the binary's Cargo.toml for correct operation
 - Manages program headers and the `_DYNAMIC` section to calculate load offsets
@@ -33,4 +33,22 @@ When using this crate, specific compiler optimizations must be set in the binary
 opt-level = 3
 debug-assertions = false
 overflow-checks = false
+```
+
+Startup runs before the global offset table is usable. Keep the relocation
+code optimized so it can run without indirect calls through that table.
+The startup macro requires a self-contained x86-64 Linux static PIE.
+It traps on unsupported REL or RELA types and nonempty PLT relocation
+tables. The lower-level `dyn_reloc` helper leaves other types to its caller.
+Both interfaces assume a trusted, well-formed image.
+
+## Testing
+
+Run `cargo test` for the relocation tests. On x86-64 Linux, run the
+standalone static PIE to check stack alignment and relocation of a static
+pointer through the actual process entry point.
+
+```sh
+cargo run --manifest-path tests/pie/Cargo.toml --target-dir target/pie
+cargo run --manifest-path tests/pie/Cargo.toml --target-dir target/pie --release
 ```
